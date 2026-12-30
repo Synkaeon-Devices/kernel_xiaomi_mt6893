@@ -769,8 +769,9 @@ static int cp_flash2_charge(struct cp_qc30_data *chip)
 {
 	static int ibus_limit;
 	int thermal_level = 0;
-	uint32_t effective_fcc_val = cp_get_effective_fcc_val(pm_state);
+	int effective_fcc_val = cp_get_effective_fcc_val(pm_state);
 	static int value;
+	static int no_chg_cnt;
 	int batt_soc = 0;
 	bool is_fastcharge_mode = false;
 
@@ -784,7 +785,7 @@ static int cp_flash2_charge(struct cp_qc30_data *chip)
 
 	if (ibus_limit == 0)
 		ibus_limit = pm_state.ibus_lmt_curr;
-	ibus_limit = min(effective_fcc_val/2, pm_state.ibus_lmt_curr);
+	ibus_limit = min_t(int, effective_fcc_val / 2, pm_state.ibus_lmt_curr);
 
 	pm_state.is_temp_out_fc2_range = qc3_disable_cp_by_jeita_status();
 	qc3_get_batt_capacity(&batt_soc);
@@ -887,6 +888,20 @@ static int cp_flash2_charge(struct cp_qc30_data *chip)
 			|| pm_state.is_temp_out_fc2_range) {
 		pr_info("thermal level too high or batt temp is out of fc2 range\n");
 		return CP_ENABLE_FAIL;
+	}
+
+	/*
+	 * Exit flash2 if input current stays negligible while the battery is
+	 * discharging, so the charge pump cannot stay latched in 2:1 mode.
+	 */
+	if (pm_state.bq2597x.ibus_curr < 100 && pm_state.bq2597x.ibat_curr <= 0) {
+		if (++no_chg_cnt >= 10) {
+			no_chg_cnt = 0;
+			pr_err("low ibus and discharging, exit flash2\n");
+			return -CP_ENABLE_FAIL;
+		}
+	} else {
+		no_chg_cnt = 0;
 	}
 
 	if (batt_soc >= CAPACITY_CRITICAL_THR) {
@@ -1321,6 +1336,11 @@ static void cp_workfunc(struct work_struct *work)
 			msecs_to_jiffies(PM_WORK_TIME_500MS));
 	else if (pm_state.usb_type == POWER_SUPPLY_TYPE_USB_HVDCP_3_PLUS)
 		schedule_delayed_work(&chip->qc3_pm_work, msecs_to_jiffies(100));
+	else {
+		if (pm_state.bq2597x.charge_enabled)
+			cp_enable_fc(false);
+		pm_state.state = CP_STATE_DISCONNECT;
+	}
 }
 
 static int cp_qc30_notifier_call(struct notifier_block *nb,

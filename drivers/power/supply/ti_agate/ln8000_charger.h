@@ -316,6 +316,7 @@ struct ln8000_info {
     bool usb_present;           /* usb plugged (present) */
     bool chg_en;                /* charging enavbled */
     bool rcp_en;                /* reverse current protection enabled */
+    int low_iin_cnt;            /* consecutive low-current polls while rcp disabled */
     int vbat_ovp_alarm_th;      /* vbat ovp alarm threshold */
     int vin_ovp_alarm_th;       /* vin ovp alarm threshold */
     int iin_ocp_alarm_th;       /* iin ocp alarm threshold */

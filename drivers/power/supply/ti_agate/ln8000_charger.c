@@ -858,7 +858,7 @@ static int ln8000_check_regmap_data(struct ln8000_info *info)
 static int psy_chg_get_ti_alarm_status(struct ln8000_info *info)
 {
 	int alarm;
-	unsigned int v_offset;
+	int v_offset;
 	bool bus_ovp, bus_ocp, bat_ovp;
 	u8 val[4];
 
@@ -883,16 +883,24 @@ static int psy_chg_get_ti_alarm_status(struct ln8000_info *info)
 	/* after charging-enabled, When the input current rises above rcp_th(over 200mA), it activates rcp. */
 	if (info->chg_en && !(info->rcp_en)) {
 		if (info->iin_uA > 200000 && v_offset > 300000) {
+			info->low_iin_cnt = 0;
 			ln8000_enable_rcp(info, 1);
 			ln_info("enabled rcp\n");
-		}
-	}
-	/* If an unplug event occurs when vbus voltage lower then vin_start_up_th, switch to standby mode. */
-	if (info->chg_en && !(info->rcp_en)) {
-		if (v_offset < 100000) {
+		} else if (v_offset < 100000 ||
+				(info->iin_uA < 100000 && ++info->low_iin_cnt >= 10)) {
+			/*
+			 * Guard against reverse-boost latch-up where VBUS tracks ~2*VBAT
+			 * inside the 100..300mV v_offset dead zone with negligible input current.
+			 */
+			info->low_iin_cnt = 0;
 			ln8000_change_opmode(info, LN8000_OPMODE_STANDBY);
+			info->chg_en = false;
 			ln_info("forced change standby_mode for prevent reverse current\n");
+		} else if (info->iin_uA >= 100000) {
+			info->low_iin_cnt = 0;
 		}
+	} else {
+		info->low_iin_cnt = 0;
 	}
 
 	ln8000_bulk_read_reg(info, LN8000_REG_SYS_STS, val, 4);
@@ -1073,6 +1081,7 @@ static int psy_chg_set_charging_enable(struct ln8000_info *info, int val)
 
 	/* when the start-up to charging, we need to disabled rcp. */
 	ln8000_enable_rcp(info, 0);
+	info->low_iin_cnt = 0;
 
 	ln8000_change_opmode(info, op_mode);
 	msleep(10);
@@ -1749,7 +1758,7 @@ static int ln8000_check_charge_enabled(struct charger_device *chg_dev, bool *ena
 static int ln8000_get_alarm_status(struct charger_device *chg_dev, int *alarm_status)
 {
 	struct ln8000_info *info = charger_get_data(chg_dev);
-	unsigned int v_offset;
+	int v_offset;
 	bool bus_ovp, bus_ocp, bat_ovp;
 	u8 val[4];
 
@@ -1774,16 +1783,24 @@ static int ln8000_get_alarm_status(struct charger_device *chg_dev, int *alarm_st
 	/* after charging-enabled, When the input current rises above rcp_th(over 200mA), it activates rcp. */
 	if (info->chg_en && !(info->rcp_en)) {
 		if (info->iin_uA > 200000 && v_offset > 300000) {
+			info->low_iin_cnt = 0;
 			ln8000_enable_rcp(info, 1);
 			ln_info("enabled rcp\n");
-		}
-	}
-	/* If an unplug event occurs when vbus voltage lower then vin_start_up_th, switch to standby mode. */
-	if (info->chg_en && !(info->rcp_en)) {
-		if (v_offset < 100000) {
+		} else if (v_offset < 100000 ||
+				(info->iin_uA < 100000 && ++info->low_iin_cnt >= 10)) {
+			/*
+			 * Guard against reverse-boost latch-up where VBUS tracks ~2*VBAT
+			 * inside the 100..300mV v_offset dead zone with negligible input current.
+			 */
+			info->low_iin_cnt = 0;
 			ln8000_change_opmode(info, LN8000_OPMODE_STANDBY);
+			info->chg_en = false;
 			ln_info("forced change standby_mode for prevent reverse current\n");
+		} else if (info->iin_uA >= 100000) {
+			info->low_iin_cnt = 0;
 		}
+	} else {
+		info->low_iin_cnt = 0;
 	}
 
 	ln8000_bulk_read_reg(info, LN8000_REG_SYS_STS, val, 4);
@@ -1838,6 +1855,7 @@ static int ln8000_enable_charge(struct charger_device *chg_dev, bool enable)
 
 	/* when the start-up to charging, we need to disabled rcp. */
 	ln8000_enable_rcp(info, 0);
+	info->low_iin_cnt = 0;
 
 	ln8000_change_opmode(info, op_mode);
 	msleep(10);
